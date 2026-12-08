@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/komari-monitor/komari/database/accounts"
 	"github.com/komari-monitor/komari/database/auditlog"
@@ -62,16 +63,19 @@ func Login(c *gin.Context) {
 	// 登录失败限速：组合键 IP|用户名，锁定期内直接拒绝。
 	clientIP := c.ClientIP()
 	limiterKey := loginlimiter.Key(clientIP, data.Username)
-	if blocked, retryAfter := loginlimiter.Default.Allow(limiterKey); blocked {
+	finish, retryAfter := loginlimiter.Default.Start(limiterKey)
+	if finish == nil {
 		auditlog.Log(clientIP, "", "login blocked (rate limit)", "login")
-		c.Header("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		c.Header("Retry-After", strconv.Itoa(int((retryAfter+time.Second-1)/time.Second)))
 		api.RespondError(c, http.StatusTooManyRequests, "Too many failed login attempts. Please try again later.")
 		return
 	}
+	outcome := loginlimiter.Cancelled
+	defer func() { finish(outcome) }()
 
 	uuid, success := accounts.CheckPassword(data.Username, data.Password)
 	if !success {
-		loginlimiter.Default.Fail(limiterKey)
+		outcome = loginlimiter.Failed
 		api.RespondError(c, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
@@ -101,15 +105,20 @@ func Login(c *gin.Context) {
 				api.RespondError(c, http.StatusUnauthorized, "2FA code is required")
 				return
 			}
-			if ok, err := accounts.Verify2Fa(uuid, data.TwoFa); err != nil || !ok {
-				loginlimiter.Default.Fail(limiterKey)
+			ok, err := accounts.Verify2Fa(uuid, data.TwoFa, clientIP)
+			if _, limited := err.(*loginlimiter.VerificationLimitError); limited {
+				api.RespondSensitive2FAError(c, err, http.StatusUnauthorized)
+				return
+			}
+			if err != nil || !ok {
+				outcome = loginlimiter.Failed
 				api.RespondError(c, http.StatusUnauthorized, "Invalid 2FA code")
 				return
 			}
 		}
 	}
 	// 登录成功，清除失败计数。
-	loginlimiter.Default.Reset(limiterKey)
+	outcome = loginlimiter.Succeeded
 	// 计算 session 持久时长：优先用前端传入的天数，默认 30 天
 	rememberDays := data.RememberDays
 	if rememberDays <= 0 {

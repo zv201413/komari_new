@@ -10,6 +10,7 @@ import (
 	"github.com/komari-monitor/komari/database/clients"
 	"github.com/komari-monitor/komari/internal/config"
 	"github.com/komari-monitor/komari/utils"
+	"github.com/komari-monitor/komari/utils/loginlimiter"
 	"github.com/komari-monitor/komari/utils/sudotoken"
 	"github.com/komari-monitor/komari/web/api"
 )
@@ -65,7 +66,11 @@ func SudoAuth(c *gin.Context) {
 		return
 	}
 
-	ok, err := accounts.Verify2Fa(uuidStr, req.TwoFaCode)
+	ok, err := accounts.Verify2Fa(uuidStr, req.TwoFaCode, c.ClientIP())
+	if _, limited := err.(*loginlimiter.VerificationLimitError); limited {
+		api.RespondSensitive2FAError(c, err, http.StatusForbidden)
+		return
+	}
 	if err != nil || !ok {
 		api.RespondError(c, http.StatusForbidden, "Invalid 2FA code")
 		return

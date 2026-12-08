@@ -40,6 +40,7 @@ const (
 	reportBatchInterval        = 3 * time.Second
 	lowResourceReportWindow    = 30 * time.Second
 	reportBatchQueueSize       = 4096
+	reportBatchMaxReports      = 512
 	lowResourceBatchMaxReports = 128
 	pingBatchMaxRecords        = 512
 	reportBatchWriteTimeout    = 10 * time.Second
@@ -227,11 +228,12 @@ func (w *reportBatchWorker) run() {
 	for {
 		select {
 		case request := <-w.requests:
-			pending = append(pending, drainReportQueue(w.queue, reportBatchQueueSize)...)
-			pendingPings = append(pendingPings, drainPingQueue(w.pingQueue, reportBatchQueueSize)...)
+			writeReports := func(ctx context.Context, reports *[]v1.Report) error {
+				return writePendingReports(ctx, reports, LowResourceModeEnabled())
+			}
 			err := errors.Join(
-				writePendingReports(request.ctx, &pending, LowResourceModeEnabled()),
-				writePendingPingRecords(request.ctx, &pendingPings),
+				flushQueued(request.ctx, w.queue, &pending, writeReports, true),
+				flushQueued(request.ctx, w.pingQueue, &pendingPings, writePendingPingRecords, true),
 			)
 			if request.stop {
 				if err != nil {
@@ -246,16 +248,17 @@ func (w *reportBatchWorker) run() {
 			}
 			request.done <- err
 		case <-ticker.C:
-			pendingPings = append(pendingPings, drainPingQueue(w.pingQueue, reportBatchQueueSize)...)
-			if err := writePendingPingRecords(context.Background(), &pendingPings); err != nil {
+			if err := flushQueued(context.Background(), w.pingQueue, &pendingPings, writePendingPingRecords, false); err != nil {
 				logger.Errorf("metricstore", "failed to flush ping batch: %v", err)
 			}
 			lowResource := LowResourceModeEnabled()
 			if lowResource && time.Since(lastFlush) < lowResourceReportWindow {
 				continue
 			}
-			pending = append(pending, drainReportQueue(w.queue, reportBatchQueueSize)...)
-			if err := writePendingReports(context.Background(), &pending, lowResource); err != nil {
+			writeReports := func(ctx context.Context, reports *[]v1.Report) error {
+				return writePendingReports(ctx, reports, lowResource)
+			}
+			if err := flushQueued(context.Background(), w.queue, &pending, writeReports, false); err != nil {
 				logger.Errorf("metricstore", "failed to flush metric report batch: %v", err)
 			} else {
 				lastFlush = time.Now()
@@ -284,36 +287,22 @@ func (w *reportBatchWorker) enqueuePing(ctx context.Context, record models.PingR
 	}
 }
 
-func drainReportQueue(queue <-chan v1.Report, limit int) []v1.Report {
-	if limit <= 0 {
-		return nil
+// The worker is the only queue reader. A failed write keeps the pending
+// batch bounded and leaves further samples subject to the existing queue limit.
+func flushQueued[T any](ctx context.Context, queue <-chan T, pending *[]T, write func(context.Context, *[]T) error, flushAll bool) error {
+	queued := len(queue)
+	n := min(queued, max(0, reportBatchQueueSize-len(*pending)))
+	for range n {
+		*pending = append(*pending, <-queue)
 	}
-	reports := make([]v1.Report, 0, limit)
-	for len(reports) < limit {
-		select {
-		case report := <-queue:
-			reports = append(reports, report)
-		default:
-			return reports
-		}
+	if err := write(ctx, pending); err != nil || !flushAll || n == queued {
+		return err
 	}
-	return reports
-}
-
-func drainPingQueue(queue <-chan models.PingRecord, limit int) []models.PingRecord {
-	if limit <= 0 {
-		return nil
+	// Maintenance and shutdown flush the samples queued when the request began.
+	for range queued - n {
+		*pending = append(*pending, <-queue)
 	}
-	records := make([]models.PingRecord, 0, limit)
-	for len(records) < limit {
-		select {
-		case record := <-queue:
-			records = append(records, record)
-		default:
-			return records
-		}
-	}
-	return records
+	return write(ctx, pending)
 }
 
 func writePendingReports(ctx context.Context, pending *[]v1.Report, lowResource bool) error {
@@ -323,7 +312,7 @@ func writePendingReports(ctx context.Context, pending *[]v1.Report, lowResource 
 	if lowResource {
 		*pending = coalesceReportsP95(*pending)
 	}
-	batchSize := len(*pending)
+	batchSize := min(len(*pending), reportBatchMaxReports)
 	if lowResource && batchSize > lowResourceBatchMaxReports {
 		batchSize = lowResourceBatchMaxReports
 	}

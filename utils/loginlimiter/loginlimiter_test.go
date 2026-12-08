@@ -101,3 +101,30 @@ func TestKeyCaseInsensitiveUsername(t *testing.T) {
 		t.Fatal("用户名应大小写归一，防止变体绕过")
 	}
 }
+
+func TestStartReservesConcurrentAttempts(t *testing.T) {
+	l := newTestLimiter()
+	key := Key("127.0.0.1", "admin")
+	var attempts []func(Outcome)
+	for range 3 {
+		finish, retry := l.Start(key)
+		if finish == nil || retry != 0 {
+			t.Fatalf("attempt blocked with retry %v", retry)
+		}
+		attempts = append(attempts, finish)
+	}
+	if finish, retry := l.Start(key); finish != nil || retry <= 0 {
+		t.Fatal("no space should remain while all attempts are in flight")
+	}
+	for _, finish := range attempts {
+		finish(Failed)
+	}
+	if finish, retry := l.Start(key); finish != nil || retry <= 0 {
+		t.Fatal("completed failures should remain locked")
+	}
+	if finish, _ := l.Start(Key("127.0.0.2", "admin")); finish != nil {
+		finish(Succeeded)
+	} else {
+		t.Fatal("another client IP was blocked")
+	}
+}

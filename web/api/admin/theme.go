@@ -255,7 +255,10 @@ func extractAndValidateTheme(zipPath string) (models.Theme, error) {
 		}
 
 		if f.FileInfo().IsDir() {
-			os.MkdirAll(path, f.FileInfo().Mode())
+			// Directory entries can lack the execute bit even in a valid theme ZIP.
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				return themeInfo, fmt.Errorf("创建目录失败: %w", err)
+			}
 			continue
 		}
 

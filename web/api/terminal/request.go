@@ -1,41 +1,39 @@
 package terminal
 
 import (
-	logger "github.com/komari-monitor/komari/utils/log"
+	"crypto/rand"
+	"crypto/sha256"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/komari-monitor/komari/database/clients"
 	"github.com/komari-monitor/komari/internal/config"
-	"github.com/komari-monitor/komari/utils"
 	"github.com/komari-monitor/komari/utils/sudotoken"
 	agent_runtime "github.com/komari-monitor/komari/web/agent"
 	"github.com/komari-monitor/komari/web/api"
 )
 
 func RequestTerminal(c *gin.Context) {
-	uuid := c.Param("uuid")
-	user_uuid, _ := c.Get("uuid")
-	_, err := clients.GetClientByUUID(uuid)
-	if err != nil {
-		c.JSON(400, gin.H{
-			"status":  "error",
-			"message": "Client not found",
-		})
+	nodeID := c.Param("uuid")
+	if _, err := clients.GetClientByUUID(nodeID); err != nil {
+		api.RespondError(c, http.StatusBadRequest, "Client not found")
 		return
 	}
-	// 建立ws
 	if !api.IsWebSocketUpgrade(c) {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "Require WebSocket upgrade"})
+		api.RespondError(c, http.StatusBadRequest, "Require WebSocket upgrade")
 		return
 	}
-	// 验证 Sudo Token：仅在启用 2FA 时强制管理员验证。
-	sudo2FARequired, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false)
-	if sudo2FARequired {
+
+	userID := c.GetString("uuid")
+	loginToken, _ := c.Cookie("session_token")
+	_, usingAPIKey := c.Get("api_key")
+	requireSudo, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false)
+	resumable := loginToken != "" && !usingAPIKey && c.Query("resume") == "1"
+
+	if requireSudo {
 		token, _ := c.Cookie(sudotoken.CookieName)
-		session, _ := c.Cookie("session_token")
-		if !sudotoken.Default.Validate(token, c.GetString("uuid"), session, uuid, true) {
+		if !sudotoken.Default.Validate(token, userID, loginToken, nodeID, true) {
 			api.RespondError(c, http.StatusUnauthorized, "Verify 2FA for this node first")
 			return
 		}
@@ -44,64 +42,64 @@ func RequestTerminal(c *gin.Context) {
 	if err != nil {
 		return
 	}
-
-	// 新建一个终端连接
-	id := utils.GenerateRandomString(32)
-	session := &TerminalSession{
-		UserUUID:    user_uuid.(string),
-		UUID:        uuid,
-		Browser:     conn,
-		Agent:       nil,
-		RequesterIp: c.ClientIP(),
+	session := &terminalSession{
+		id:           rand.Text(),
+		nodeID:       nodeID,
+		userID:       userID,
+		loginHash:    sha256.Sum256([]byte(loginToken)),
+		requesterIP:  c.ClientIP(),
+		resumable:    resumable,
+		sudoVerified: requireSudo,
+		events:       make(chan terminalEvent),
+		done:         make(chan struct{}),
 	}
+	terminalSessions.Lock()
+	terminalSessions.byID[session.id] = session
+	terminalSessions.Unlock()
+	go session.run(&terminalPeer{conn: conn, browser: true, resumable: resumable})
 
-	TerminalSessionsMutex.Lock()
-	TerminalSessions[id] = session
-	TerminalSessionsMutex.Unlock()
-	conn.SetCloseHandler(func(code int, text string) error {
-		logger.InfoArgs("terminal", "Terminal connection closed:", code, text)
-		TerminalSessionsMutex.Lock()
-		delete(TerminalSessions, id)
-		TerminalSessionsMutex.Unlock()
-		// 通知 Agent 关闭终端连接
-		if session.Agent != nil {
-			session.Agent.Close()
-		}
-		return nil
-	})
-
-	if agent_runtime.GetConnectedClients()[uuid] == nil {
-		conn.WriteMessage(1, []byte("Client offline!\n被控端离线!\n"))
-		conn.Close()
-		TerminalSessionsMutex.Lock()
-		delete(TerminalSessions, id)
-		TerminalSessionsMutex.Unlock()
+	agent := agent_runtime.GetConnectedClients()[nodeID]
+	if agent == nil {
+		session.post(terminalEvent{dispatchError: "Client offline! 被控端离线!\r\n"})
 		return
 	}
-	err = agent_runtime.GetConnectedClients()[uuid].WriteJSON(gin.H{
-		"message":    "terminal",
-		"request_id": id,
-	})
-	if err != nil {
-		conn.Close()
-		TerminalSessionsMutex.Lock()
-		delete(TerminalSessions, id)
-		TerminalSessionsMutex.Unlock()
+	if err := agent.WriteJSON(gin.H{"message": "terminal", "request_id": session.id}); err != nil {
+		session.post(terminalEvent{dispatchError: "Could not reach agent. 无法连接被控端。\r\n"})
+	}
+}
+
+// ResumeTerminal reattaches the authenticated browser session to its existing
+// PTY. The separate route prevents an older server from opening a second shell.
+func ResumeTerminal(c *gin.Context) {
+	if !api.IsWebSocketUpgrade(c) {
+		api.RespondError(c, http.StatusBadRequest, "Require terminal resume WebSocket")
 		return
 	}
-	conn.WriteMessage(1, []byte("等待被控端连接 waiting for agent...\n"))
-	// 如果没有连接上，则关闭连接
-	time.AfterFunc(30*time.Second, func() {
-		TerminalSessionsMutex.Lock()
-		if session.Agent == nil {
-			if session.Browser != nil {
-				session.Browser.WriteMessage(1, []byte("被控端连接超时 timeout\n"))
-				session.Browser.Close()
-			}
-			conn.Close()
-			delete(TerminalSessions, id)
-		}
-		TerminalSessionsMutex.Unlock()
+	nodeID := c.Param("uuid")
+	session := findTerminalSession(c.Query("request_id"))
+	loginToken, _ := c.Cookie("session_token")
+	_, usingAPIKey := c.Get("api_key")
+	if session == nil || usingAPIKey || !session.ownedBy(nodeID, c.GetString("uuid"), loginToken) {
+		api.RespondError(c, http.StatusNotFound, "Terminal session not found")
+		return
+	}
+	if _, err := clients.GetClientByUUID(nodeID); err != nil {
+		api.RespondError(c, http.StatusNotFound, "Client not found")
+		return
+	}
+	requireSudo, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false)
+	if requireSudo && !session.sudoVerified {
+		api.RespondError(c, http.StatusUnauthorized, "Verify 2FA for this node first")
+		return
+	}
+	attachTerminalPeer(c, session, true)
+}
+
+func upgradeTerminal(c *gin.Context, resumable bool) (*websocket.Conn, error) {
+	if !resumable {
+		return api.UpgradeWebSocket(c)
+	}
+	return api.UpgradeWebSocket(c, func(upgrader *websocket.Upgrader) {
+		upgrader.Subprotocols = []string{resumeProtocol}
 	})
-	//auditlog.Log(c.ClientIP(), user_uuid.(string), "request, terminal id:"+id+",client:"+session.UUID, "terminal")
 }

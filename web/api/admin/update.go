@@ -44,7 +44,7 @@ func UpdateUser(c *gin.Context) {
 	if req.Password != nil {
 		c.Set("2fa_code", req.TwoFa)
 		if err := api.VerifySensitive2FA(c); err != nil {
-			api.RespondError(c, 401, err.Error())
+			api.RespondSensitive2FAError(c, err, 401)
 			return
 		}
 	}

@@ -1,6 +1,8 @@
 package security
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"net/http"
 	"net/url"
 	"strings"
@@ -51,11 +53,17 @@ func OriginInAllowlist(origin, rawAllowlist string) bool {
 }
 
 func IsAPIKeyRequest(r *http.Request) bool {
-	apiKeyConfig, err := config.GetAs[string](config.ApiKeyKey, "")
-	if err != nil || apiKeyConfig == "" || len(apiKeyConfig) < 12 {
+	provided, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer {
 		return false
 	}
-	return r.Header.Get("Authorization") == "Bearer "+apiKeyConfig
+	apiKeyConfig, err := config.GetAs[string](config.ApiKeyKey, "")
+	if err != nil || len(apiKeyConfig) < 12 {
+		return false
+	}
+	expectedHash := sha256.Sum256([]byte(apiKeyConfig))
+	providedHash := sha256.Sum256([]byte(provided))
+	return subtle.ConstantTimeCompare(expectedHash[:], providedHash[:]) == 1
 }
 
 func IsAuthorizationPreflight(r *http.Request) bool {

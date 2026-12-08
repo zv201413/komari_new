@@ -15,6 +15,7 @@ import (
 	"github.com/komari-monitor/komari/database/tasks"
 	"github.com/komari-monitor/komari/internal/config"
 	"github.com/komari-monitor/komari/pkg/rpc"
+	"github.com/komari-monitor/komari/utils/loginlimiter"
 )
 
 // admin.misc.go
@@ -150,11 +151,16 @@ func adminEditSettings(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 				if code == "" {
 					return nil, rpc.MakeError(rpc.PermissionDenied, "2fa_code_required", nil)
 				}
-				userUUID := ""
+				userUUID, clientIP := "", ""
 				if meta := rpc.MetaFromContext(ctx); meta != nil {
 					userUUID = meta.UserUUID
+					clientIP = meta.RemoteIP
 				}
-				if ok, err := accounts.Verify2Fa(userUUID, code); err != nil || !ok {
+				ok, err := accounts.Verify2Fa(userUUID, code, clientIP)
+				if _, limited := err.(*loginlimiter.VerificationLimitError); limited {
+					return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
+				}
+				if err != nil || !ok {
 					return nil, rpc.MakeError(rpc.PermissionDenied, "invalid_code", nil)
 				}
 			}

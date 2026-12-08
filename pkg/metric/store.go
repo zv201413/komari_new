@@ -1352,11 +1352,33 @@ func (s *Store) DeleteBefore(ctx context.Context, metricName string, before time
 		args = append(args, metricName)
 		where += " AND metric_name = " + s.dialect.placeholder(2)
 	}
-	res, err := s.db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s`, s.tables.points, where), args...)
-	if err != nil {
-		return 0, err
+	const batchSize = 1024
+	table := s.tables.points
+	var query string
+	switch s.dialect.(type) {
+	case mysqlDialect:
+		query = fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT %d", table, where, batchSize)
+	case postgresDialect:
+		query = fmt.Sprintf("DELETE FROM %s WHERE ctid IN (SELECT ctid FROM %s WHERE %s LIMIT %d)", table, table, where, batchSize)
+	default: // SQLite
+		query = fmt.Sprintf("DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE %s LIMIT %d)", table, table, where, batchSize)
 	}
-	return res.RowsAffected()
+
+	var total int64
+	for {
+		res, err := s.db.ExecContext(ctx, query, args...)
+		if err != nil {
+			return total, err
+		}
+		deleted, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted < batchSize {
+			return total, nil
+		}
+	}
 }
 
 // CleanupExpired deletes expired raw points for every metric.
@@ -1378,10 +1400,10 @@ func (s *Store) CleanupExpired(ctx context.Context, now time.Time) (int64, error
 			continue
 		}
 		deleted, err := s.DeleteBefore(ctx, def.Name, now.AddDate(0, 0, -def.RetentionDays))
+		total += deleted
 		if err != nil {
 			return total, err
 		}
-		total += deleted
 	}
 	return total, nil
 }

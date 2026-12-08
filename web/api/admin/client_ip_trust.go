@@ -66,8 +66,8 @@ func SetNodeIPTrustPolicy(c *gin.Context) {
 		api.RespondError(c, 401, "A user login session is required")
 		return
 	}
-	if err := api.VerifySensitive2FACore(actor, c.GetHeader("X-2FA-Code"), false); err != nil {
-		api.RespondError(c, 401, err.Error())
+	if err := api.VerifySensitive2FACore(actor, c.GetHeader("X-2FA-Code"), c.ClientIP(), false); err != nil {
+		api.RespondSensitive2FAError(c, err, http.StatusUnauthorized)
 		return
 	}
 	var loginSession models.Session

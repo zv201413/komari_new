@@ -68,6 +68,7 @@ func TestNodeSecurityPolicy(t *testing.T) {
 	r.Use(api.IdentityMiddleware())
 	registerAdminRoutes(r)
 	registerPublicRoutes(r)
+	registerAgentRoutes(r)
 	call := func(method, path, session, body, code string, cookie *http.Cookie, upgrade bool) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
@@ -217,6 +218,10 @@ func TestNodeSecurityPolicy(t *testing.T) {
 	want(call("GET", "/api/admin/client/security-node-b/terminal", "node-security-session", "", "", grant, true), 401)
 	legacy := &http.Cookie{Name: "sudo_token", Value: grant.Value}
 	want(call("GET", "/api/admin/client/security-node-a/sudo-check", "node-security-session", "", "", legacy, false), 401)
+
+	t.Run("terminal resume", func(t *testing.T) {
+		testTerminalResume(t, r, user.UUID, a, b)
+	})
 
 	{
 		// Exercise the same deletion endpoint as the node table, with two

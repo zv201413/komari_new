@@ -5,6 +5,7 @@ import (
 
 	"github.com/komari-monitor/komari/database/dbcore"
 	"github.com/komari-monitor/komari/database/models"
+	"github.com/komari-monitor/komari/utils/loginlimiter"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -32,7 +33,14 @@ func Enable2Fa(uuid, secret string) error {
 	return db.Model(&models.User{}).Where("uuid = ?", uuid).Update("two_factor", secret).Error
 }
 
-func Verify2Fa(uuid, code string) (bool, error) {
+func Verify2Fa(uuid, code, clientIP string) (bool, error) {
+	finish, retry := loginlimiter.SecondFactor.Start(loginlimiter.Key(clientIP, uuid))
+	if finish == nil {
+		return false, &loginlimiter.VerificationLimitError{RetryAfter: retry}
+	}
+	outcome := loginlimiter.Cancelled
+	defer func() { finish(outcome) }()
+
 	db := dbcore.GetDBInstance()
 	var user models.User
 	err := db.Where("uuid = ?", uuid).First(&user).Error
@@ -46,9 +54,11 @@ func Verify2Fa(uuid, code string) (bool, error) {
 
 	valid := totp.Validate(code, user.TwoFactor)
 	if !valid {
+		outcome = loginlimiter.Failed
 		return false, nil
 	}
 
+	outcome = loginlimiter.Succeeded
 	return true, nil
 }
 

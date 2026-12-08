@@ -3,17 +3,21 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/komari-monitor/komari/database/accounts"
+	"github.com/komari-monitor/komari/utils/loginlimiter"
 )
 
 func RequireSensitive2FA() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := VerifySensitive2FA(c); err != nil {
-			RespondError(c, http.StatusUnauthorized, err.Error())
+			RespondSensitive2FAError(c, err, http.StatusUnauthorized)
 			c.Abort()
 			return
 		}
@@ -26,7 +30,7 @@ func RequireSensitive2FA() gin.HandlerFunc {
 // VerifySensitive2FACore 传输无关的 2FA 校验核心。
 // 输入原始值:userUUID、2FA code、是否为 API Key。
 // API Key 豁免;未启用 2FA 的用户放行;其余需要有效 code。
-func VerifySensitive2FACore(userUUID, code string, isAPIKey bool) error {
+func VerifySensitive2FACore(userUUID, code, clientIP string, isAPIKey bool) error {
 	if isAPIKey {
 		return nil
 	}
@@ -43,7 +47,7 @@ func VerifySensitive2FACore(userUUID, code string, isAPIKey bool) error {
 	if code == "" {
 		return err2FARequired()
 	}
-	valid, err := accounts.Verify2Fa(userUUID, code)
+	valid, err := accounts.Verify2Fa(userUUID, code, clientIP)
 	if err != nil {
 		return err
 	}
@@ -58,7 +62,17 @@ func VerifySensitive2FA(c *gin.Context) error {
 	_, isAPIKey := c.Get("api_key")
 	uuidRaw, _ := c.Get("uuid")
 	uuid, _ := uuidRaw.(string)
-	return VerifySensitive2FACore(uuid, get2FACode(c), isAPIKey)
+	return VerifySensitive2FACore(uuid, get2FACode(c), c.ClientIP(), isAPIKey)
+}
+
+func RespondSensitive2FAError(c *gin.Context, err error, status int) {
+	var limit *loginlimiter.VerificationLimitError
+	if errors.As(err, &limit) {
+		status = http.StatusTooManyRequests
+		seconds := int((limit.RetryAfter + time.Second - 1) / time.Second)
+		c.Header("Retry-After", strconv.Itoa(seconds))
+	}
+	RespondError(c, status, err.Error())
 }
 
 func get2FACode(c *gin.Context) string {

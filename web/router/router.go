@@ -190,6 +190,7 @@ func registerAdminRoutes(r *gin.Engine) {
 		// 终端鉴权走 fork 的 sudo_token 流程（RequestTerminal 内部按 sudo_2fa_required 开关校验），
 		// 不用上游的 RequireSensitive2FA（那会要求前端每次连接都带 2fa_code）。
 		clientGroup.GET("/:uuid/terminal", terminal.RequestTerminal)
+		clientGroup.GET("/:uuid/terminal/resume", terminal.ResumeTerminal)
 	}
 
 	// records

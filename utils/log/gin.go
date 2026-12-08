@@ -2,6 +2,7 @@ package logger
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,16 +15,23 @@ func GinLogger() gin.HandlerFunc {
 		start := time.Now()
 		c.Next()
 
+		status, path := c.Writer.Status(), c.Request.URL.Path
+		success := (status >= 200 && status < 300) || status == 304
+		apiRequest := path == "/api" || strings.HasPrefix(path, "/api/") || path == "/ping"
+		if success && len(c.Errors) == 0 && !apiRequest {
+			return
+		}
+
 		message := fmt.Sprintf("%d %s %s | %s | %s",
-			c.Writer.Status(), c.Request.Method, c.Request.URL.Path, c.ClientIP(), time.Since(start))
+			status, c.Request.Method, path, c.ClientIP(), time.Since(start))
 		if len(c.Errors) > 0 {
 			message += " | " + c.Errors.String()
 		}
 
 		switch {
-		case c.Writer.Status() >= 500:
+		case status >= 500:
 			Error("gin", message)
-		case c.Writer.Status() >= 400:
+		case status >= 400:
 			Warn("gin", message)
 		default:
 			Info("gin", message)

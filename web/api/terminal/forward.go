@@ -1,77 +1,102 @@
 package terminal
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/komari-monitor/komari/database/auditlog"
 )
 
-func ForwardTerminal(id string) {
-	session, exists := TerminalSessions[id]
+type terminalPeer struct {
+	conn      *websocket.Conn
+	browser   bool
+	resumable bool
+}
 
-	if !exists || session == nil || session.Agent == nil || session.Browser == nil {
+type terminalEvent struct {
+	peer          *terminalPeer
+	attach        bool
+	messageType   int
+	data          []byte
+	err           error
+	dispatchError string
+}
+
+type terminalControl struct {
+	Type      string `json:"type"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+func (p *terminalPeer) control(kind, id string) {
+	if !p.resumable {
 		return
 	}
-	auditlog.Log(session.RequesterIp, session.UserUUID, "established, terminal id:"+id, "terminal")
-	established_time := time.Now()
-	errChan := make(chan error, 1)
-
-	go func() {
-		for {
-			messageType, data, err := session.Browser.ReadMessage()
-			if err != nil {
-				errChan <- err
-				return
-			}
-
-			if messageType == websocket.TextMessage {
-				if session.Agent != nil && string(data[0:1]) == "{" {
-					err = session.Agent.WriteMessage(websocket.TextMessage, data)
-				} else if session.Agent != nil {
-					err = session.Agent.WriteMessage(websocket.BinaryMessage, data)
-				}
-			} else if session.Agent != nil {
-				// 二进制消息，原样传递
-				err = session.Agent.WriteMessage(websocket.BinaryMessage, data)
-			}
-
-			if err != nil {
-				errChan <- err
-				return
-			}
-		}
-	}()
-
-	go func() {
-		for {
-			_, data, err := session.Agent.ReadMessage()
-			if err != nil {
-				errChan <- err
-				return
-			}
-			if session.Browser != nil {
-				err = session.Browser.WriteMessage(websocket.BinaryMessage, data)
-				if err != nil {
-					errChan <- err
-					return
-				}
-			}
-		}
-	}()
-
-	// 等待错误或主动关闭
-	<-errChan
-	// 关闭连接
-	if session.Agent != nil {
-		session.Agent.Close()
+	if err := p.conn.SetWriteDeadline(time.Now().Add(terminalWrite)); err != nil {
+		_ = p.conn.Close()
+		return
 	}
-	if session.Browser != nil {
-		session.Browser.Close()
+	if err := p.conn.WriteJSON(terminalControl{Type: kind, RequestID: id}); err != nil {
+		_ = p.conn.Close()
 	}
-	disconnect_time := time.Now()
-	auditlog.Log(session.RequesterIp, session.UserUUID, "disconnected, terminal id:"+id+", duration:"+disconnect_time.Sub(established_time).String(), "terminal")
-	TerminalSessionsMutex.Lock()
-	delete(TerminalSessions, id)
-	TerminalSessionsMutex.Unlock()
+}
+
+func (p *terminalPeer) write(kind int, data []byte) {
+	if err := p.conn.SetWriteDeadline(time.Now().Add(terminalWrite)); err != nil {
+		_ = p.conn.Close()
+		return
+	}
+	if err := p.conn.WriteMessage(kind, data); err != nil {
+		_ = p.conn.Close()
+	}
+}
+
+func (p *terminalPeer) read(s *terminalSession) {
+	refresh := func() error {
+		return p.conn.SetReadDeadline(time.Now().Add(terminalRead))
+	}
+	p.conn.SetPongHandler(func(_ string) error { return refresh() })
+	for {
+		if err := refresh(); err != nil {
+			s.post(terminalEvent{peer: p, err: err})
+			return
+		}
+		kind, data, err := p.conn.ReadMessage()
+		if !s.post(terminalEvent{peer: p, messageType: kind, data: data, err: err}) || err != nil {
+			return
+		}
+	}
+}
+
+// Return true when a peer explicitly terminates the session. Legacy peers
+// still use the original text/binary conventions.
+func forwardTerminalFrame(event terminalEvent, other *terminalPeer) bool {
+	kind := websocket.BinaryMessage
+	if event.messageType == websocket.TextMessage {
+		if event.peer.resumable {
+			var control terminalControl
+			if json.Unmarshal(event.data, &control) != nil {
+				return false
+			}
+			switch control.Type {
+			case "terminate":
+				return true
+			case "heartbeat":
+				event.peer.control("heartbeat", "")
+				return false
+			case "input", "resize":
+				if !event.peer.browser {
+					return false
+				}
+				kind = websocket.TextMessage
+			default:
+				return false
+			}
+		} else if event.peer.browser && len(event.data) > 0 && event.data[0] == '{' {
+			kind = websocket.TextMessage
+		}
+	}
+	if other != nil {
+		other.write(kind, event.data)
+	}
+	return false
 }

@@ -46,6 +46,7 @@ var DefaultConfig = Config{
 
 type record struct {
 	fails       int
+	inFlight    int
 	lockedUntil time.Time
 	lastSeen    time.Time
 }
@@ -69,6 +70,68 @@ func New(cfg Config) *Limiter {
 
 // Default 为进程级默认限速器实例。
 var Default = New(DefaultConfig)
+
+// SecondFactor uses separate counters for verification across sensitive routes.
+var SecondFactor = New(DefaultConfig)
+
+type Outcome uint8
+
+const (
+	Cancelled Outcome = iota
+	Failed
+	Succeeded
+)
+
+// Start reserves an attempt until finish reports its outcome. Attempts in flight
+// count toward the next threshold so parallel requests cannot exceed it.
+func (l *Limiter) Start(key string) (finish func(Outcome), retryAfter time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	r := l.records[key]
+	if r == nil {
+		r = &record{}
+		l.records[key] = r
+	}
+	if now.Before(r.lockedUntil) {
+		return nil, r.lockedUntil.Sub(now)
+	}
+	remaining := 1
+	for _, tier := range l.cfg.Tiers {
+		if tier.Threshold > r.fails {
+			remaining = tier.Threshold - r.fails
+			break
+		}
+	}
+	if r.inFlight >= remaining {
+		return nil, time.Second
+	}
+	r.inFlight++
+	return func(outcome Outcome) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		r.inFlight--
+		r.lastSeen = time.Now()
+		switch outcome {
+		case Failed:
+			l.fail(r, r.lastSeen)
+		case Succeeded:
+			r.fails = 0
+			r.lockedUntil = time.Time{}
+		}
+		if r.inFlight == 0 && r.fails == 0 {
+			delete(l.records, key)
+		}
+	}, 0
+}
+
+type VerificationLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (*VerificationLimitError) Error() string {
+	return "Too many 2FA attempts. Please try again later."
+}
 
 // Key 构造组合键。用户名统一小写，防止大小写变体绕过计数。
 func Key(ip, username string) string {
@@ -100,6 +163,10 @@ func (l *Limiter) Fail(key string) {
 		r = &record{}
 		l.records[key] = r
 	}
+	l.fail(r, now)
+}
+
+func (l *Limiter) fail(r *record, now time.Time) {
 	r.fails++
 	r.lastSeen = now
 	// Tiers 升序，命中的最高阶梯给出最长锁定。
@@ -114,7 +181,12 @@ func (l *Limiter) Fail(key string) {
 func (l *Limiter) Reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.records, key)
+	if r := l.records[key]; r != nil && r.inFlight > 0 {
+		r.fails = 0
+		r.lockedUntil = time.Time{}
+	} else {
+		delete(l.records, key)
+	}
 }
 
 func (l *Limiter) cleanupLoop() {
@@ -130,7 +202,7 @@ func (l *Limiter) cleanup() {
 	defer l.mu.Unlock()
 	now := time.Now()
 	for k, r := range l.records {
-		if now.After(r.lockedUntil) && now.Sub(r.lastSeen) > l.cfg.RecordTTL {
+		if r.inFlight == 0 && now.After(r.lockedUntil) && now.Sub(r.lastSeen) > l.cfg.RecordTTL {
 			delete(l.records, k)
 		}
 	}

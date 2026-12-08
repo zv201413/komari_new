@@ -8,35 +8,26 @@ import (
 )
 
 func EstablishConnection(c *gin.Context) {
-	session_id := c.Query("id")
-	session, exists := TerminalSessions[session_id]
-	if !exists || session == nil || session.Browser == nil {
-		c.JSON(404, gin.H{"status": "error", "error": "Session not found"})
+	session := findTerminalSession(c.Query("id"))
+	if session == nil || c.GetString("client_uuid") != session.nodeID {
+		api.RespondError(c, http.StatusNotFound, "Terminal session not found")
 		return
 	}
-	// Upgrade the connection to WebSocket
 	if !api.IsWebSocketUpgrade(c) {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "Require WebSocket upgrade"})
+		api.RespondError(c, http.StatusBadRequest, "Require WebSocket upgrade")
 		return
 	}
-	conn, err := api.UpgradeWebSocket(c)
+	attachTerminalPeer(c, session, false)
+}
+
+func attachTerminalPeer(c *gin.Context, session *terminalSession, browser bool) {
+	conn, err := upgradeTerminal(c, session.resumable && !browser)
 	if err != nil {
-		TerminalSessionsMutex.Lock()
-		if session.Browser != nil {
-			session.Browser.Close()
-		}
-		delete(TerminalSessions, session_id)
-		TerminalSessionsMutex.Unlock()
 		return
 	}
-	session.Agent = conn
-	conn.SetCloseHandler(func(code int, text string) error {
-		delete(TerminalSessions, session_id)
-		// 通知 Browser 关闭终端连接
-		if session.Browser != nil {
-			session.Browser.Close()
-		}
-		return nil
-	})
-	go ForwardTerminal(session_id)
+	peer := &terminalPeer{conn: conn, browser: browser, resumable: browser || conn.Subprotocol() == resumeProtocol}
+	if !session.post(terminalEvent{peer: peer, attach: true}) {
+		peer.control("terminate", "")
+		_ = conn.Close()
+	}
 }
