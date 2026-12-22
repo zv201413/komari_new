@@ -219,6 +219,59 @@ func TestNodeSecurityPolicy(t *testing.T) {
 	legacy := &http.Cookie{Name: "sudo_token", Value: grant.Value}
 	want(call("GET", "/api/admin/client/security-node-a/sudo-check", "node-security-session", "", "", legacy, false), 401)
 
+	t.Run("custom terminal trust durations", func(t *testing.T) {
+		for _, tt := range []struct {
+			duration  string
+			maxAge    int
+			singleUse bool
+		}{
+			{"", 10, true},
+			{"always", 10, true},
+			{"1m", 60, false},
+			{"90m", 5400, false},
+			{"3h", 10800, false},
+			{"24h", 86400, false},
+			{"48h", 172800, false},
+		} {
+			t.Run(tt.duration, func(t *testing.T) {
+				body := `{"uuid":"security-node-a","2fa_code":"` + code + `","duration":"` + tt.duration + `"}`
+				auth := call("POST", "/api/admin/sudo-auth", "node-security-session", body, "", nil, false)
+				want(auth, 200)
+				var cookie *http.Cookie
+				for _, c := range auth.Result().Cookies() {
+					if c.Name == sudotoken.CookieName {
+						cookie = c
+					}
+				}
+				if cookie == nil || cookie.MaxAge != tt.maxAge || cookie.Path != sudotoken.CookiePath(a.UUID) || !cookie.HttpOnly {
+					t.Fatalf("incorrect custom trust cookie: %+v", cookie)
+				}
+				// Preflight must not consume a grant, even when duration is blank.
+				for i := 0; i < 2; i++ {
+					want(call("GET", "/api/admin/client/security-node-a/sudo-check", "node-security-session", "", "", cookie, false), 200)
+				}
+				want(call("GET", "/api/admin/client/security-node-b/sudo-check", "node-security-session", "", "", cookie, false), 401)
+				want(call("GET", "/api/admin/client/security-node-a/sudo-check", "node-security-other-session", "", "", cookie, false), 401)
+				if !sudotoken.Default.Validate(cookie.Value, user.UUID, "node-security-session", a.UUID, true) {
+					t.Fatal("grant did not authorize the first terminal connection")
+				}
+				status := http.StatusOK
+				if tt.singleUse {
+					status = http.StatusUnauthorized
+				}
+				want(call("GET", "/api/admin/client/security-node-a/sudo-check", "node-security-session", "", "", cookie, false), status)
+			})
+		}
+		for _, invalid := range []string{"0m", "-1h", "1.5h", "1h30m", "30s", "2562048h"} {
+			body := `{"uuid":"security-node-a","2fa_code":"` + code + `","duration":"` + invalid + `"}`
+			response := call("POST", "/api/admin/sudo-auth", "node-security-session", body, "", nil, false)
+			want(response, http.StatusBadRequest)
+			if len(response.Result().Cookies()) != 0 {
+				t.Fatalf("invalid duration %q issued a grant", invalid)
+			}
+		}
+	})
+
 	t.Run("terminal resume", func(t *testing.T) {
 		testTerminalResume(t, r, user.UUID, a, b)
 	})

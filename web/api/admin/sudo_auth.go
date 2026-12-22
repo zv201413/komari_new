@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,19 +20,28 @@ import (
 type sudoAuthRequest struct {
 	NodeUUID  string `json:"uuid"`
 	TwoFaCode string `json:"2fa_code"`
-	Duration  string `json:"duration"` // "1h" | "24h" | "always"
+	Duration  string `json:"duration"` // Empty/"always": single use; positive whole minutes ("90m") or hours ("3h").
 }
 
-func parseSudoDuration(d string) time.Duration {
-	switch d {
-	case "1h":
-		return 1 * time.Hour
-	case "24h":
-		return 24 * time.Hour
-	default:
-		// "always" 及其他无效值 → 10 秒短命 token（单次有效）
-		return 10 * time.Second
+func parseSudoDuration(d string) (time.Duration, bool, error) {
+	d = strings.TrimSpace(d)
+	if d == "" || d == "always" {
+		return 10 * time.Second, true, nil
 	}
+	if len(d) < 2 || (d[len(d)-1] != 'm' && d[len(d)-1] != 'h') {
+		return 0, false, errors.New("invalid trust duration")
+	}
+	value := d[:len(d)-1]
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return 0, false, errors.New("invalid trust duration")
+		}
+	}
+	duration, err := time.ParseDuration(d)
+	if err != nil || duration <= 0 {
+		return 0, false, errors.New("invalid trust duration")
+	}
+	return duration, false, nil
 }
 
 // SudoAuth 验证管理员 2FA 动态码，下发 Sudo Token。
@@ -53,7 +64,8 @@ func SudoAuth(c *gin.Context) {
 		api.RespondError(c, http.StatusNotFound, "Client not found")
 		return
 	}
-	if req.Duration != "1h" && req.Duration != "24h" && req.Duration != "always" {
+	duration, singleUse, err := parseSudoDuration(req.Duration)
+	if err != nil {
 		api.RespondError(c, http.StatusBadRequest, "Invalid trust duration")
 		return
 	}
@@ -76,8 +88,7 @@ func SudoAuth(c *gin.Context) {
 		return
 	}
 
-	duration := parseSudoDuration(req.Duration)
-	token := sudotoken.Default.Create(uuidStr, session, req.NodeUUID, duration, req.Duration == "always")
+	token := sudotoken.Default.Create(uuidStr, session, req.NodeUUID, duration, singleUse)
 	maxAge := int(duration.Seconds())
 
 	http.SetCookie(c.Writer, &http.Cookie{
