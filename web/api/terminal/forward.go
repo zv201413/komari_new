@@ -23,11 +23,12 @@ type terminalEvent struct {
 }
 
 type terminalControl struct {
-	Type      string `json:"type"`
-	RequestID string `json:"request_id,omitempty"`
+	Type             string `json:"type"`
+	RequestID        string `json:"request_id,omitempty"`
+	RetentionSeconds int    `json:"retention_seconds,omitempty"`
 }
 
-func (p *terminalPeer) control(kind, id string) {
+func (p *terminalPeer) control(kind, id string, retention ...int) {
 	if !p.resumable {
 		return
 	}
@@ -35,7 +36,11 @@ func (p *terminalPeer) control(kind, id string) {
 		_ = p.conn.Close()
 		return
 	}
-	if err := p.conn.WriteJSON(terminalControl{Type: kind, RequestID: id}); err != nil {
+	seconds := 0
+	if len(retention) > 0 {
+		seconds = retention[0]
+	}
+	if err := p.conn.WriteJSON(terminalControl{Type: kind, RequestID: id, RetentionSeconds: seconds}); err != nil {
 		_ = p.conn.Close()
 	}
 }

@@ -428,6 +428,9 @@ func (s *Store) buildFinestTierBefore(ctx context.Context, q querier, metricName
 		if err != nil {
 			return nil, err
 		}
+		if metricName == "ping.latency_ms" && value < 0 {
+			continue
+		}
 		bucket := floorDivNano(ts, size)
 		k := rollupKey{entityID: entityID, tagsHash: hash, bucket: bucket}
 		b := out[k]

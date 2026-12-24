@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"github.com/komari-monitor/komari/database/accounts"
 	"net/http"
 	"sync"
 	"time"
@@ -71,7 +72,7 @@ func SetNodeIPTrustPolicy(c *gin.Context) {
 		return
 	}
 	var loginSession models.Session
-	if err := dbcore.GetDBInstance().Where("session = ? AND uuid = ?", session, actor).First(&loginSession).Error; err != nil || !loginSession.Expires.After(time.Now()) {
+	if err := dbcore.GetDBInstance().Where("session = ? AND uuid = ?", accounts.HashSessionToken(session), actor).First(&loginSession).Error; err != nil || !loginSession.Expires.After(time.Now()) {
 		api.RespondError(c, 401, "Login session expired")
 		return
 	}

@@ -3,6 +3,8 @@ package accounts
 import (
 	"fmt"
 	"net"
+	"net/netip"
+	"strings"
 
 	"github.com/komari-monitor/komari/database/dbcore"
 	"github.com/komari-monitor/komari/database/models"
@@ -22,10 +24,12 @@ func GetTrustedIPs(uuid string) ([]string, error) {
 // AddTrustedIP 添加 IP 到白名单（幂等操作，已存在则返回成功）
 func AddTrustedIP(uuid, ip string) error {
 	// 验证 IP 格式
+	ip = strings.TrimSpace(ip)
 	if net.ParseIP(ip) == nil {
 		return fmt.Errorf("invalid IP address: %s", ip)
 	}
 
+	ip = net.ParseIP(ip).String()
 	db := dbcore.GetDBInstance()
 	var user models.User
 	err := db.Where("uuid = ?", uuid).First(&user).Error
@@ -35,7 +39,7 @@ func AddTrustedIP(uuid, ip string) error {
 
 	// 检查是否已存在
 	for _, existingIP := range user.TrustedIPs {
-		if existingIP == ip {
+		if equalIP(existingIP, ip) {
 			return nil // 已存在，幂等返回
 		}
 	}
@@ -59,7 +63,7 @@ func RemoveTrustedIP(uuid, ip string) error {
 	// SQLite 报 "row value misused"。
 	newIPs := make(models.StringArray, 0, len(user.TrustedIPs))
 	for _, existingIP := range user.TrustedIPs {
-		if existingIP != ip {
+		if !equalIP(existingIP, ip) {
 			newIPs = append(newIPs, existingIP)
 		}
 	}
@@ -80,9 +84,26 @@ func IsTrustedIP(uuid, ip string) (bool, error) {
 	}
 
 	for _, trustedIP := range trustedIPs {
-		if trustedIP == ip {
+		if equalIP(trustedIP, ip) {
 			return true, nil
 		}
 	}
+	domains, err := GetTrustedDomains(uuid)
+	if err != nil {
+		return false, err
+	}
+	for _, domain := range domains {
+		for _, value := range append(domain.IPv4, domain.IPv6...) {
+			if equalIP(value, ip) {
+				return true, nil
+			}
+		}
+	}
 	return false, nil
+}
+
+func equalIP(a, b string) bool {
+	x, e1 := netip.ParseAddr(strings.TrimSpace(a))
+	y, e2 := netip.ParseAddr(strings.TrimSpace(b))
+	return e1 == nil && e2 == nil && x.Unmap() == y.Unmap()
 }

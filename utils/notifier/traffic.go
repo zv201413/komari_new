@@ -1,12 +1,14 @@
 package notifier
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/komari-monitor/komari/database/clients"
+	"github.com/komari-monitor/komari/database/dbcore"
 	"github.com/komari-monitor/komari/database/models"
 	"github.com/komari-monitor/komari/internal/config"
 	logger "github.com/komari-monitor/komari/utils/log"
@@ -22,6 +24,14 @@ var trafficCache = cache.New(30*24*time.Hour, time.Hour) // 30天缓存，1小�
 // CheckTraffic 检查各客户端流量使用情况，并在达到阈值和每+5%时提醒一次；100%时额外提醒一次
 // 由外部协程每分钟调用一次
 func CheckTraffic() {
+	trafficAlertMu.Lock()
+	defer trafficAlertMu.Unlock()
+	enabled, _ := config.GetAs[bool](config.NotificationEnabledKey, false)
+	method, _ := config.GetAs[string](config.NotificationMethodKey, "none")
+	if !enabled || method == "none" || method == "" || messageSender.CurrentProvider() == nil {
+		return
+	}
+
 	// 获取最新上报与客户端配置
 	reports := agent_runtime.GetLatestReport()
 	if len(reports) == 0 {
@@ -64,11 +74,19 @@ func CheckTraffic() {
 		// 计算不同类型的使用值
 		used := computeUsedByType(strings.ToLower(c.TrafficLimitType), r.Network.TotalUp, r.Network.TotalDown)
 		if used <= 0 {
+			trafficCache.Delete("traffic:" + c.UUID)
+			if c.TrafficAlertState != "" {
+				_ = persistTrafficAlert(dbcore.GetDBInstance(), c, 0)
+			}
 			continue
 		}
 
 		pct := float64(used) / float64(c.TrafficLimit) * 100.0
 		if pct < startThreshold {
+			trafficCache.Delete("traffic:" + c.UUID)
+			if c.TrafficAlertState != "" {
+				_ = persistTrafficAlert(dbcore.GetDBInstance(), c, 0)
+			}
 			continue
 		}
 
@@ -82,6 +100,10 @@ func CheckTraffic() {
 		// }
 
 		key := "traffic:" + c.UUID
+		var oldState trafficAlertState
+		if c.TrafficAlertState != "" && json.Unmarshal([]byte(c.TrafficAlertState), &oldState) == nil && (oldState.Limit != c.TrafficLimit || oldState.Type != c.TrafficLimitType) {
+			trafficCache.Delete(key)
+		}
 		last, _ := trafficCache.Get(key)
 		lastStep, _ := last.(int)
 
@@ -91,17 +113,23 @@ func CheckTraffic() {
 		}
 
 		if curStep > lastStep { // 只在进入新步进时提醒一次
-			trafficCache.SetDefault(key, curStep)
 
 			msg := fmt.Sprintf("used %d%% (%s / %s), type=%s", curStep, humanBytes(used), humanBytes(c.TrafficLimit), strings.ToLower(c.TrafficLimitType))
 			// 发送通知（内部会检查 NotificationEnabled）
-			_ = messageSender.SendEvent(models.EventMessage{
+			sendErr := messageSender.SendEvent(models.EventMessage{
 				Event:   "Traffic",
 				Clients: []models.Client{c},
 				Time:    time.Now().UTC(),
 				Emoji:   "⚠️",
 				Message: msg,
 			})
+			if sendErr == nil {
+				trafficCache.SetDefault(key, curStep)
+				if err := persistTrafficAlert(dbcore.GetDBInstance(), c, curStep); err != nil {
+					logger.Errorf("notifier", "persist traffic alert: %v", err)
+				}
+			}
+
 		}
 	}
 }

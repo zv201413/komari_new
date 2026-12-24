@@ -40,8 +40,9 @@ type Settings struct {
 	ExpireNotificationLeadDays int     `json:"expire_notification_lead_days" default:"7"`  // 过期前多少天通知，默认7天
 	LoginNotification          bool    `json:"login_notification" default:"true"`          // 登录通知
 	TrafficLimitPercentage     float64 `json:"traffic_limit_percentage" default:"80.00"`   // 流量限制百分比，默认80.00%
-	Sudo2FaRequired            bool    `json:"sudo_2fa_required" default:"false"`          // 终端是否需要 2FA sudo token
-	Timezone                   string  `json:"timezone" default:""`                        // 全局时区（IANA），空字符串表示使用浏览器本地时区
+	TerminalRetentionMinutes   int     `json:"terminal_retention_minutes" default:"30"`
+	Sudo2FaRequired            bool    `json:"sudo_2fa_required" default:"false"` // 终端是否需要 2FA sudo token
+	Timezone                   string  `json:"timezone" default:""`               // 全局时区（IANA），空字符串表示使用浏览器本地时区
 	UpdatedAt                  time.Time
 }
 

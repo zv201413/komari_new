@@ -269,6 +269,9 @@ func foldRawPoints(groups map[rollupKey]*rollupBucket, points []Point, interval 
 	}
 	size := interval.Nanoseconds()
 	for _, p := range points {
+		if p.MetricName == "ping.latency_ms" && p.Value < 0 {
+			continue
+		}
 		p = p.normalized()
 		tagsHash, tagsJSON, err := tagsFingerprint(p.Tags)
 		if err != nil {

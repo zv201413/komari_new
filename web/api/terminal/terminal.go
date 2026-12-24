@@ -12,7 +12,7 @@ import (
 const (
 	resumeProtocol  = "komari-terminal-resume"
 	terminalConnect = 30 * time.Second
-	terminalRetain  = 5 * time.Minute
+	terminalRetain  = 30 * time.Minute
 	terminalPing    = 20 * time.Second
 	terminalRead    = 65 * time.Second
 	terminalWrite   = 5 * time.Second
@@ -22,6 +22,7 @@ type terminalSession struct {
 	id, nodeID, userID, requesterIP string
 	loginHash                       [sha256.Size]byte
 	resumable, sudoVerified         bool
+	retention                       time.Duration
 	events                          chan terminalEvent
 	done                            chan struct{}
 }
@@ -77,7 +78,7 @@ func (s *terminalSession) run(browser *terminalPeer) {
 			auditlog.Log(s.requesterIP, s.userID, "disconnected, terminal id:"+s.id+", duration:"+time.Since(connectedAt).String(), "terminal")
 		}
 	}()
-	browser.control("assigned", s.id)
+	browser.control("assigned", s.id, int(s.retentionDuration().Seconds()))
 	browser.write(websocket.TextMessage, []byte("等待被控端连接 waiting for agent...\r\n"))
 	go browser.read(s)
 
@@ -121,7 +122,7 @@ func (s *terminalSession) run(browser *terminalPeer) {
 				}
 				*current = peer
 				if peer.browser {
-					peer.control("assigned", s.id)
+					peer.control("assigned", s.id, int(s.retentionDuration().Seconds()))
 				} else if connectedAt.IsZero() {
 					connectedAt = time.Now()
 					auditlog.Log(s.requesterIP, s.userID, "established, terminal id:"+s.id, "terminal")
@@ -149,8 +150,8 @@ func (s *terminalSession) run(browser *terminalPeer) {
 					return
 				}
 				if deadline == nil {
-					deadlineAt = time.Now().Add(terminalRetain)
-					timer.Reset(terminalRetain)
+					deadlineAt = time.Now().Add(s.retentionDuration())
+					timer.Reset(s.retentionDuration())
 					deadline = timer.C
 				}
 				if other != nil {
@@ -163,4 +164,11 @@ func (s *terminalSession) run(browser *terminalPeer) {
 			}
 		}
 	}
+}
+
+func (s *terminalSession) retentionDuration() time.Duration {
+	if s.retention > 0 {
+		return s.retention
+	}
+	return terminalRetain
 }

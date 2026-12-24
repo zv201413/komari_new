@@ -23,6 +23,8 @@ type Client struct {
 	GpuName                  string     `json:"gpu_name" gorm:"type:varchar(100)"`
 	IPv4                     string     `json:"ipv4,omitempty" gorm:"type:varchar(100)"`
 	IPv6                     string     `json:"ipv6,omitempty" gorm:"type:varchar(100)"`
+	Terminal2FARequired      bool       `json:"terminal_2fa_required" gorm:"column:terminal_2fa_required;default:false;not null"`
+	TrafficAlertState        string     `json:"-" gorm:"type:text"`
 	TrustLoginIP             bool       `json:"trust_login_ip,omitempty" gorm:"default:false"` // Only a displayed IP matching the authenticated connection can exempt login 2FA.
 	ConnectionSourceIP       string     `json:"connection_source_ip,omitempty" gorm:"-"`
 	IPTrustEligible          bool       `json:"ip_trust_eligible,omitempty" gorm:"-"`
@@ -149,4 +151,13 @@ func (sa *StringArray) Scan(value interface{}) error {
 
 func (sa StringArray) Value() (driver.Value, error) {
 	return json.Marshal(sa)
+}
+
+// TrustedDomain preserves each source of login trust independently.
+type TrustedDomain struct {
+	UserUUID    string      `json:"-" gorm:"type:varchar(36);primaryKey"`
+	Domain      string      `json:"domain" gorm:"type:varchar(253);primaryKey"`
+	IPv4        StringArray `json:"ipv4" gorm:"type:text"`
+	IPv6        StringArray `json:"ipv6" gorm:"type:text"`
+	ConfirmedAt time.Time   `json:"confirmed_at"`
 }

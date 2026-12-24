@@ -15,7 +15,6 @@ import (
 	"github.com/komari-monitor/komari/database/tasks"
 	"github.com/komari-monitor/komari/internal/config"
 	"github.com/komari-monitor/komari/pkg/rpc"
-	"github.com/komari-monitor/komari/utils/loginlimiter"
 )
 
 // admin.misc.go
@@ -65,13 +64,13 @@ func init() {
 }
 
 func adminGetSessions(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	ss, err := accounts.GetAllSessions()
+	ss, err := accounts.GetAllSessionInfos()
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, "Failed to retrieve sessions: "+err.Error(), nil)
 	}
 	current := ""
 	if meta := rpc.MetaFromContext(ctx); meta != nil {
-		current = meta.SessionToken
+		current = accounts.SessionPublicID(meta.SessionToken)
 	}
 	return map[string]any{"current": current, "data": ss}, nil
 }
@@ -84,7 +83,7 @@ func adminDeleteSession(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 	if params.Session == "" {
 		return nil, rpc.MakeError(rpc.InvalidParams, "session is required", nil)
 	}
-	if err := accounts.DeleteSession(params.Session); err != nil {
+	if err := accounts.DeleteSessionByIdentifier(params.Session); err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, "Failed to delete session: "+err.Error(), nil)
 	}
 	actor, ip := auditActor(ctx)
@@ -142,28 +141,13 @@ func adminEditSettings(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 		}
 	}
 
-	// 关闭 sudo_2fa_required 属敏感操作：需校验管理员 2FA 动态码，
-	// 防止终端 sudo token 保护被静默解除。2FA code 走 RPC 命名参数(2fa_code/two_factor_code/otp)传递。
-	if v, exists := cfg[config.Sudo2FaRequiredKey]; exists {
-		if val, ok := v.(bool); ok && !val {
-			if wasOn, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false); wasOn {
-				code := extractRequestTwoFACode(req)
-				if code == "" {
-					return nil, rpc.MakeError(rpc.PermissionDenied, "2fa_code_required", nil)
-				}
-				userUUID, clientIP := "", ""
-				if meta := rpc.MetaFromContext(ctx); meta != nil {
-					userUUID = meta.UserUUID
-					clientIP = meta.RemoteIP
-				}
-				ok, err := accounts.Verify2Fa(userUUID, code, clientIP)
-				if _, limited := err.(*loginlimiter.VerificationLimitError); limited {
-					return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-				}
-				if err != nil || !ok {
-					return nil, rpc.MakeError(rpc.PermissionDenied, "invalid_code", nil)
-				}
-			}
+	if _, exists := cfg[config.Sudo2FaRequiredKey]; exists {
+		return nil, rpc.MakeError(rpc.InvalidParams, "Use the per-node terminal policy endpoint", nil)
+	}
+	if v, exists := cfg["terminal_retention_minutes"]; exists {
+		n, ok := v.(float64)
+		if !ok || n < 1 || n > 1440 || n != float64(int(n)) {
+			return nil, rpc.MakeError(rpc.InvalidParams, "Terminal retention must be 1–1440 whole minutes", nil)
 		}
 	}
 

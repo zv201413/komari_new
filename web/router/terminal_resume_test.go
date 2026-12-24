@@ -59,12 +59,16 @@ func testTerminalResume(t *testing.T, router http.Handler, userID string, node, 
 		t.Helper()
 		for {
 			var control struct {
-				Type      string `json:"type"`
-				RequestID string `json:"request_id"`
+				Type             string `json:"type"`
+				RequestID        string `json:"request_id"`
+				RetentionSeconds int    `json:"retention_seconds"`
 			}
 			if json.Unmarshal(read(conn, websocket.TextMessage), &control) == nil {
 				if control.Type != kind {
 					t.Fatalf("unexpected control %q, want %q", control.Type, kind)
+				}
+				if kind == "assigned" && control.RetentionSeconds != 600 {
+					t.Fatalf("custom retention not negotiated: %d", control.RetentionSeconds)
 				}
 				return control.RequestID
 			}
@@ -115,7 +119,7 @@ func testTerminalResume(t *testing.T, router http.Handler, userID string, node, 
 	path := "/api/admin/client/" + node.UUID + "/terminal"
 	cookie := "session_token=" + session
 	grant := sudotoken.Default.Create(userID, session, node.UUID, time.Minute, true)
-	browser := dial(path+"?resume=1", cookie+"; "+sudotoken.CookieName+"="+grant, "", http.StatusSwitchingProtocols)
+	browser := dial(path+"?resume=1&retention_seconds=600", cookie+"; "+sudotoken.CookieName+"="+grant, "", http.StatusSwitchingProtocols)
 	id := readControl(browser, "assigned")
 	if dispatched := readDispatch(); dispatched != id {
 		t.Fatalf("terminal dispatch %q differs from browser assignment %q", dispatched, id)

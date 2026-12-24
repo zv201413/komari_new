@@ -423,6 +423,9 @@ func doInitialize() error {
 	// 配置库就绪后、执行后续 AutoMigrate 之前：
 	// 基于配置中的版本标记检测升级并自动备份 ./data，便于回滚。
 	backupOnVersionUpgrade()
+	if err := migrations.RunSecurity(migrations.Context{DB: instance}); err != nil {
+		return fmt.Errorf("security migration failed: %w", err)
+	}
 
 	// 自动迁移模型
 	//
@@ -435,6 +438,7 @@ func doInitialize() error {
 
 	err = instance.AutoMigrate(
 		&models.User{},
+		&models.TrustedDomain{},
 		&models.Client{},
 		&models.Log{},
 		&models.Clipboard{},

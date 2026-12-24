@@ -3,12 +3,14 @@ package terminal
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"github.com/komari-monitor/komari/internal/config"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/komari-monitor/komari/database/clients"
-	"github.com/komari-monitor/komari/internal/config"
 	"github.com/komari-monitor/komari/utils/sudotoken"
 	agent_runtime "github.com/komari-monitor/komari/web/agent"
 	"github.com/komari-monitor/komari/web/api"
@@ -16,7 +18,23 @@ import (
 
 func RequestTerminal(c *gin.Context) {
 	nodeID := c.Param("uuid")
-	if _, err := clients.GetClientByUUID(nodeID); err != nil {
+	minutes, err := config.GetAs[int]("terminal_retention_minutes", 30)
+	if err != nil || minutes < 1 || minutes > 1440 {
+		api.RespondError(c, 500, "Invalid terminal retention configuration")
+		return
+	}
+	retention := time.Duration(minutes) * time.Minute
+	if raw := c.Query("retention_seconds"); raw != "" {
+		n, e := strconv.Atoi(raw)
+		if e != nil || n < 60 || n > 86400 {
+			api.RespondError(c, 400, "Terminal retention must be 60–86400 seconds")
+			return
+		}
+		retention = time.Duration(n) * time.Second
+	}
+
+	client, err := clients.GetClientByUUID(nodeID)
+	if err != nil {
 		api.RespondError(c, http.StatusBadRequest, "Client not found")
 		return
 	}
@@ -28,7 +46,7 @@ func RequestTerminal(c *gin.Context) {
 	userID := c.GetString("uuid")
 	loginToken, _ := c.Cookie("session_token")
 	_, usingAPIKey := c.Get("api_key")
-	requireSudo, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false)
+	requireSudo := client.Terminal2FARequired
 	resumable := loginToken != "" && !usingAPIKey && c.Query("resume") == "1"
 
 	if requireSudo {
@@ -50,6 +68,7 @@ func RequestTerminal(c *gin.Context) {
 		requesterIP:  c.ClientIP(),
 		resumable:    resumable,
 		sudoVerified: requireSudo,
+		retention:    retention,
 		events:       make(chan terminalEvent),
 		done:         make(chan struct{}),
 	}
@@ -63,7 +82,7 @@ func RequestTerminal(c *gin.Context) {
 		session.post(terminalEvent{dispatchError: "Client offline! 被控端离线!\r\n"})
 		return
 	}
-	if err := agent.WriteJSON(gin.H{"message": "terminal", "request_id": session.id}); err != nil {
+	if err := agent.WriteJSON(gin.H{"message": "terminal", "request_id": session.id, "retention_seconds": int(retention.Seconds())}); err != nil {
 		session.post(terminalEvent{dispatchError: "Could not reach agent. 无法连接被控端。\r\n"})
 	}
 }
@@ -83,11 +102,12 @@ func ResumeTerminal(c *gin.Context) {
 		api.RespondError(c, http.StatusNotFound, "Terminal session not found")
 		return
 	}
-	if _, err := clients.GetClientByUUID(nodeID); err != nil {
+	client, err := clients.GetClientByUUID(nodeID)
+	if err != nil {
 		api.RespondError(c, http.StatusNotFound, "Client not found")
 		return
 	}
-	requireSudo, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false)
+	requireSudo := client.Terminal2FARequired
 	if requireSudo && !session.sudoVerified {
 		api.RespondError(c, http.StatusUnauthorized, "Verify 2FA for this node first")
 		return

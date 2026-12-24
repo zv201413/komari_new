@@ -3,8 +3,11 @@ package admin
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/komari-monitor/komari/database/accounts"
+	"github.com/komari-monitor/komari/internal/config"
 	"github.com/komari-monitor/komari/utils"
 	"github.com/komari-monitor/komari/web/api"
+	"github.com/komari-monitor/komari/web/oauth"
+	"net/http"
 )
 
 // oauth.go
@@ -18,8 +21,23 @@ func BindingExternalAccount(c *gin.Context) {
 		api.RespondError(c, 500, "No user found: "+err.Error())
 		return
 	}
-	utils.SetSecureCookie(c, "binding_external_account", user.UUID, 3600)
-	c.Redirect(302, "/api/oauth")
+	enabled, _ := config.GetAs[bool](config.OAuthEnabledKey, false)
+	provider := oauth.CurrentProvider()
+	if !enabled || provider == nil {
+		api.RespondError(c, 403, "OAuth is not enabled")
+		return
+	}
+	authURL, state := provider.GetAuthorizationURL(utils.GetCallbackURL(c))
+	if state == "" || authURL == "" {
+		api.RespondError(c, 500, "OAuth initialization failed")
+		return
+	}
+	if !oauth.SaveBinding(state, oauth.SecurityFlow{UserUUID: user.UUID, SessionHash: accounts.HashSessionToken(session)}) {
+		api.RespondError(c, 429, "Too many pending bindings")
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{Name: "oauth_state", Value: state, Path: "/", MaxAge: 300, Secure: utils.GetScheme(c) == "https", HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	api.RespondSuccess(c, map[string]string{"url": authURL})
 }
 
 func UnbindExternalAccount(c *gin.Context) {

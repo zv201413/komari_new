@@ -154,6 +154,9 @@ func (a *App) runCleanups(ctx context.Context) {
 }
 
 func registerScheduledWork() {
+	if err := notifier.RestoreTrafficAlerts(); err != nil {
+		logger.Errorf("server", "restore traffic alerts: %v", err)
+	}
 	if err := tasks.ReloadPingSchedule(); err != nil {
 		logger.ErrorArgs("server", "Failed to reload ping schedule:", err)
 	}

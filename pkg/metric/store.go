@@ -1256,6 +1256,9 @@ func pageBuckets(buckets []AggregatePoint, limit, offset int) []AggregatePoint {
 func (s *Store) aggregateInSQL(ctx context.Context, query AggregateQuery, valueExpr string) ([]AggregatePoint, error) {
 	q := query.Query.normalized()
 	where, args := s.buildWhere(q)
+	if q.MetricName == "ping.latency_ms" {
+		where += " AND value >= 0"
+	}
 	interval := query.Interval.Nanoseconds()
 	// interval is a trusted int64 (validated > 0); inline it so bucket math and
 	// GROUP BY/ORDER BY reference the same expression without extra binds.

@@ -33,6 +33,9 @@ func AggregatePoints(points []Point, query AggregateQuery) ([]AggregatePoint, er
 	groups := make(map[aggregateGroupKey][]Point)
 	seriesTags := make(map[aggregateSeriesKey]map[string]string)
 	for _, point := range points {
+		if query.MetricName == "ping.latency_ms" && point.Value < 0 {
+			continue
+		}
 		point = point.normalized()
 		if point.MetricName == "" {
 			point.MetricName = query.MetricName

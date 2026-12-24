@@ -5,6 +5,7 @@ import (
 	"fmt"
 	logger "github.com/komari-monitor/komari/utils/log"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/komari-monitor/komari/database/dbcore"
@@ -26,6 +27,14 @@ func DeleteClient(clientUuid string) error {
 
 func SaveClientInfo(update map[string]interface{}) error {
 	// Agent-reported metadata must never change the administrator's trust policy.
+	for key := range update {
+		n := strings.ToLower(strings.ReplaceAll(key, "_", ""))
+		if n == "terminal2farequired" || n == "trafficalertstate" || n == "trustloginip" || n == "connectionsourceip" || n == "iptrusteligible" {
+			delete(update, key)
+		}
+	}
+	delete(update, "terminal_2fa_required")
+	delete(update, "traffic_alert_state")
 	delete(update, "trust_login_ip")
 	delete(update, "connection_source_ip")
 	delete(update, "ip_trust_eligible")
@@ -216,6 +225,14 @@ func GetAllClientBasicInfo() (clients []models.Client, err error) {
 
 func SaveClient(updates map[string]interface{}) error {
 	// Trust changes go through the dedicated, 2FA-protected handler.
+	for key := range updates {
+		n := strings.ToLower(strings.ReplaceAll(key, "_", ""))
+		if n == "terminal2farequired" || n == "trafficalertstate" || n == "trustloginip" || n == "connectionsourceip" || n == "iptrusteligible" {
+			delete(updates, key)
+		}
+	}
+	delete(updates, "terminal_2fa_required")
+	delete(updates, "traffic_alert_state")
 	delete(updates, "trust_login_ip")
 	delete(updates, "connection_source_ip")
 	delete(updates, "ip_trust_eligible")

@@ -36,6 +36,7 @@ func registerPublicRoutes(r *gin.Engine) {
 	r.POST("/api/login", public_api.Login)
 	r.GET("/api/logout", public_api.Logout)
 	r.GET("/api/oauth", public_api.OAuth)
+	r.POST("/api/oauth/2fa", public_api.OAuthSecondFactor)
 	r.GET("/api/oauth_callback", public_api.OAuthCallback)
 	r.GET("/api/mjpeg_live", public_api.MjpegLiveHandler)
 	// /api/clients 是 WebSocket 端点（客户端发 "get"/"get <uuid>" 拉取在线列表与最新上报），
@@ -132,11 +133,17 @@ func registerAdminRoutes(r *gin.Engine) {
 		trustedIPs.POST("/remove", admin.RemoveTrustedIP)
 	}
 
+	domains := g.Group("/trusted-domains")
+	domains.GET("", admin.GetTrustedDomains)
+	domains.POST("/resolve", admin.ResolveTrustedDomain)
+	domains.POST("/confirm", api.RequireSensitive2FA(), admin.ConfirmTrustedDomain)
+	domains.POST("/remove", admin.RemoveTrustedDomain)
+
 	// oauth2 绑定走重定向，保留 REST handler。
 	oauth2 := g.Group("/oauth2")
 	{
-		oauth2.GET("/bind", admin.BindingExternalAccount)
-		oauth2.POST("/unbind", admin.UnbindExternalAccount)
+		oauth2.POST("/bind", api.RequireSensitive2FA(), admin.BindingExternalAccount)
+		oauth2.POST("/unbind", api.RequireSensitive2FA(), admin.UnbindExternalAccount)
 	}
 
 	// --- 以下全部 JSON -> RPC2 ---
@@ -186,6 +193,7 @@ func registerAdminRoutes(r *gin.Engine) {
 		clientGroup.POST("/order", jsonRpc.Bind("admin:orderClients"))
 		clientGroup.POST("/:uuid/sign-in", admin.ClientSignIn)
 		clientGroup.POST("/:uuid/trust-login-ip", admin.SetClientLoginIPTrust)
+		clientGroup.POST("/:uuid/terminal-policy", admin.SetClientTerminalPolicy)
 		clientGroup.GET("/:uuid/sudo-check", admin.SudoCheck)
 		// 终端鉴权走 fork 的 sudo_token 流程（RequestTerminal 内部按 sudo_2fa_required 开关校验），
 		// 不用上游的 RequireSensitive2FA（那会要求前端每次连接都带 2fa_code）。

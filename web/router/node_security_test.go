@@ -41,7 +41,7 @@ func TestNodeSecurityPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, node := range []models.Client{{UUID: "security-node-a", Token: "security-token-a", Name: "A", IPv4: "8.8.8.8"}, {UUID: "security-node-b", Token: "security-token-b", Name: "B", IPv4: "8.8.8.8"}} {
+	for _, node := range []models.Client{{UUID: "security-node-a", Token: "security-token-a", Name: "A", Terminal2FARequired: true, IPv4: "8.8.8.8"}, {UUID: "security-node-b", Token: "security-token-b", Name: "B", Terminal2FARequired: true, IPv4: "8.8.8.8"}} {
 		if err := db.Create(&node).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -10,7 +10,6 @@ import (
 	"github.com/komari-monitor/komari/database/accounts"
 	"github.com/komari-monitor/komari/database/auditlog"
 	"github.com/komari-monitor/komari/database/clients"
-	"github.com/komari-monitor/komari/internal/config"
 	"github.com/komari-monitor/komari/utils"
 	"github.com/komari-monitor/komari/utils/loginlimiter"
 	"github.com/komari-monitor/komari/utils/sudotoken"
@@ -109,11 +108,12 @@ func SudoAuth(c *gin.Context) {
 func SudoCheck(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	node := c.Param("uuid")
-	if _, err := clients.GetClientByUUID(node); err != nil {
+	client, err := clients.GetClientByUUID(node)
+	if err != nil {
 		api.RespondError(c, http.StatusNotFound, "Client not found")
 		return
 	}
-	sudo2FARequired, _ := config.GetAs[bool](config.Sudo2FaRequiredKey, false)
+	sudo2FARequired := client.Terminal2FARequired
 	if !sudo2FARequired {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 		return

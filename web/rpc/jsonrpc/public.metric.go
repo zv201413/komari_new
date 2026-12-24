@@ -782,16 +782,16 @@ func publicPingStatsFromAggregateGroups(entityID string, groups publicPingMetric
 			continue
 		}
 
-		total := aggregatePointCount(groups.Avg[taskID])
+		total := aggregatePointCount(groups.Loss[taskID])
 		if total == 0 {
-			total = aggregatePointCount(groups.Loss[taskID])
+			total = aggregatePointCount(groups.Avg[taskID])
 		}
 		if total == 0 {
 			continue
 		}
 
 		lossRate, valid, approximate := publicPingLossRate(groups.Avg[taskID], groups.Loss[taskID], total, groups.LossAvailable)
-		avg, _ := weightedAggregateValue(groups.Avg[taskID], true)
+		avg := validPingAverage(groups.Avg[taskID], groups.Loss[taskID])
 		p50, _ := weightedAggregateValue(groups.P50[taskID], true)
 		p99, _ := weightedAggregateValue(groups.P99[taskID], true)
 		stddev, _ := weightedAggregateValue(groups.StdDev[taskID], false)
@@ -1020,4 +1020,39 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// Old rollups included the legacy -1 failure sentinel. Loss samples preserve
+// the exact failed count; new rollups already contain only successful latency.
+func validPingAverage(latency, loss []metric.AggregatePoint) *float64 {
+	byBucket := map[int64]metric.AggregatePoint{}
+	for _, p := range loss {
+		byBucket[p.Bucket.UnixNano()] = p
+	}
+	sum := 0.0
+	count := 0
+	for _, p := range latency {
+		if p.Count <= 0 {
+			continue
+		}
+		n := p.Count
+		v := p.Value * float64(n)
+		if l, ok := byBucket[p.Bucket.UnixNano()]; ok {
+			failed := int(math.Round(l.Value * float64(l.Count)))
+			includedFailures := n - (l.Count - failed)
+			if includedFailures > 0 && includedFailures <= n {
+				n -= includedFailures
+				v += float64(includedFailures)
+			}
+		}
+		if n > 0 && v >= 0 {
+			sum += v
+			count += n
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	avg := sum / float64(count)
+	return &avg
 }
