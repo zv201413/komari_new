@@ -23,7 +23,10 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          frontend_ref=""
+          frontend_ref="$TAG"
+          if [[ "$TAG" == Snapshot-* ]]; then
+            frontend_ref="radix"
+          fi
           if [[ "$TAG" =~ ^(.+)-fix[0-9]+$ ]]; then
             frontend_ref="${BASH_REMATCH[1]}"
           fi
@@ -42,7 +45,7 @@ jobs:
         with:
           artifact-name: komari-frontend
           repository: https://github.com/zv201413/komari-web_new.git
-          ref: radix
+          ref: ${{ needs.resolve-release.outputs.frontend_ref }}
 
   build-and-attach-binaries:
     needs: build-frontend
